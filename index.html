@@ -1420,7 +1420,7 @@ if (typeof globalThis !== 'undefined') { globalThis.InvCore = InvCore; }
       aiFields =
         '<label class="field" style="margin-top:10px"><span>API 키</span>' +
           '<div class="key-row">' +
-            '<input id="setKey" type="' + (ui.showKey ? 'text' : 'password') + '" autocomplete="off" spellcheck="false" placeholder="' + (provider === 'gemini' ? 'AIza...' : 'sk-...') + '" value="' + esc(keyVal) + '" />' +
+            '<input id="setKey" type="' + (ui.showKey ? 'text' : 'password') + '" autocomplete="off" spellcheck="false" placeholder="' + (provider === 'gemini' ? 'AQ... 또는 AIza...' : 'sk-...') + '" value="' + esc(keyVal) + '" />' +
             '<button class="icon-btn" data-action="toggle-key" aria-label="키 보기 전환">' + (ui.showKey ? '🙈' : '👁') + '</button>' +
           '</div></label>' +
         '<label class="field" style="margin-top:10px"><span>모델</span>' +
@@ -2492,6 +2492,9 @@ if (typeof globalThis !== 'undefined') { globalThis.InvCore = InvCore; }
         break;
       case 'notice-act':
         if (ds.act === 'settings') {
+          // 설정 시트로 갈아타기: 아래에 깔린 알림 시트를 스택에서 먼저 빼야
+          // 설정 저장 후 closeSheet() 때 알림창이 다시 드러나지 않는다.
+          if (ui.stack.length) ui.stack.pop();
           pushSheet({ type: 'settings', draft: C.sanitizeSettings(state.settings) });
         } else {
           closeSheet();
