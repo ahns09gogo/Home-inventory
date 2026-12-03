@@ -622,13 +622,37 @@ var InvCore = (function () {
     return safe.slice(0, idx) + '<mark>' + safe.slice(idx, idx + len) + '</mark>' + safe.slice(idx + len);
   }
 
+  /* ---------------------------------------------------------------
+     Gemini 모델명 — 최신 기본값 + 구형 모델 자동 업그레이드
+     gemini-2.5-flash는 단종되어 새 API 키로는 404가 나므로(2026-12-01),
+     저장된 모델이 1.x·2.x 구형이면 gemini-3.5-flash-lite로 올린다.
+     --------------------------------------------------------------- */
+  var GEMINI_DEFAULT_MODEL = 'gemini-3.5-flash-lite';
+
+  function normalizeGeminiModel(raw) {
+    return cleanName(raw, 60).replace(/^models\//i, '').trim();
+  }
+
+  function isLegacyGeminiModel(raw) {
+    var m = normalizeGeminiModel(raw).toLowerCase();
+    if (!m) return false;
+    if (m === 'gemini-pro' || m === 'gemini-pro-vision') return true;
+    return /^gemini-(1|2)(\.|-)/.test(m);
+  }
+
+  function cleanGeminiModel(raw) {
+    var m = normalizeGeminiModel(raw);
+    if (!m || isLegacyGeminiModel(m)) return GEMINI_DEFAULT_MODEL;
+    return m;
+  }
+
   function defaultSettings() {
     return {
       aiProvider: 'none',
       openaiKey: '',
       openaiModel: 'gpt-4o-mini',
       geminiKey: '',
-      geminiModel: 'gemini-2.5-flash'
+      geminiModel: GEMINI_DEFAULT_MODEL
     };
   }
 
@@ -642,7 +666,8 @@ var InvCore = (function () {
       openaiKey: typeof s.openaiKey === 'string' ? s.openaiKey.slice(0, 400) : '',
       openaiModel: cleanName(s.openaiModel, 60) || d.openaiModel,
       geminiKey: typeof s.geminiKey === 'string' ? s.geminiKey.slice(0, 400) : '',
-      geminiModel: cleanName(s.geminiModel, 60) || d.geminiModel
+      // 구형(1.x·2.x) 모델명은 최신 모델로 자동 업그레이드
+      geminiModel: cleanGeminiModel(s.geminiModel)
     };
   }
 
@@ -886,6 +911,10 @@ var InvCore = (function () {
     isPhoto: isPhoto,
     normalizeUnit: normalizeUnit,
     cleanName: cleanName,
+    GEMINI_DEFAULT_MODEL: GEMINI_DEFAULT_MODEL,
+    normalizeGeminiModel: normalizeGeminiModel,
+    isLegacyGeminiModel: isLegacyGeminiModel,
+    cleanGeminiModel: cleanGeminiModel,
     parseLine: parseLine,
     parseBulkText: parseBulkText,
     searchAll: searchAll,
@@ -916,6 +945,7 @@ if (typeof globalThis !== 'undefined') { globalThis.InvCore = InvCore; }
   var storageOK = true;
 
   /* ---------------- 상태 ---------------- */
+  var modelUpgraded = false; // 저장된 Gemini 모델을 최신 모델로 바꿨는지
   var state = loadState();
 
   var ui = {
@@ -941,7 +971,14 @@ if (typeof globalThis !== 'undefined') { globalThis.InvCore = InvCore; }
       var raw = window.localStorage.getItem(STORAGE_KEY);
       if (raw) {
         var v = C.validateData(raw);
-        if (v.ok) return v.state;
+        if (v.ok) {
+          // 저장돼 있던 모델명이 구형(gemini-2.5-flash 등)이면 안내를 위해 기록
+          try {
+            var before = JSON.parse(raw);
+            if (before && before.settings && C.isLegacyGeminiModel(before.settings.geminiModel)) modelUpgraded = true;
+          } catch (e2) {}
+          return v.state;
+        }
       }
     } catch (e) {
       storageOK = false;
@@ -1006,7 +1043,7 @@ if (typeof globalThis !== 'undefined') { globalThis.InvCore = InvCore; }
       return { provider: 'openai', key: (s.openaiKey || '').trim(), model: (s.openaiModel || 'gpt-4o-mini').trim() || 'gpt-4o-mini' };
     }
     if (p === 'gemini') {
-      return { provider: 'gemini', key: (s.geminiKey || '').trim(), model: (s.geminiModel || 'gemini-2.5-flash').trim() || 'gemini-2.5-flash' };
+      return { provider: 'gemini', key: (s.geminiKey || '').trim(), model: C.cleanGeminiModel(s.geminiModel) };
     }
     return { provider: 'none', key: '', model: '' };
   }
@@ -1410,7 +1447,7 @@ if (typeof globalThis !== 'undefined') { globalThis.InvCore = InvCore; }
     var st = C.stats(state);
     var provider = d.aiProvider || 'none';
     var keyVal = provider === 'gemini' ? (d.geminiKey || '') : (d.openaiKey || '');
-    var modelVal = provider === 'gemini' ? (d.geminiModel || '') : (d.openaiModel || '');
+    var modelVal = provider === 'gemini' ? C.cleanGeminiModel(d.geminiModel) : (d.openaiModel || '');
     var bytes = 0;
     try { bytes = (JSON.stringify(state).length * 2) / 1024 / 1024; } catch (e) { bytes = 0; }
     var usage = bytes ? '약 ' + bytes.toFixed(2) + 'MB 사용 중 (브라우저 한도 약 5MB) · 사진 ' + st.photos + '장' : '사진 ' + st.photos + '장';
@@ -1424,7 +1461,10 @@ if (typeof globalThis !== 'undefined') { globalThis.InvCore = InvCore; }
             '<button class="icon-btn" data-action="toggle-key" aria-label="키 보기 전환">' + (ui.showKey ? '🙈' : '👁') + '</button>' +
           '</div></label>' +
         '<label class="field" style="margin-top:10px"><span>모델</span>' +
-          '<input id="setModel" type="text" autocomplete="off" spellcheck="false" value="' + esc(modelVal) + '" /></label>' +
+          '<input id="setModel" type="text" autocomplete="off" spellcheck="false"' + (provider === 'gemini' ? ' list="geminiModelList"' : '') + ' placeholder="' + (provider === 'gemini' ? C.GEMINI_DEFAULT_MODEL : 'gpt-4o-mini') + '" value="' + esc(modelVal) + '" /></label>' +
+        (provider === 'gemini' ?
+          '<datalist id="geminiModelList"><option value="' + C.GEMINI_DEFAULT_MODEL + '">추천 · 기본값</option></datalist>' +
+          '<p class="desc" style="margin-top:6px">추천 모델은 <b>' + C.GEMINI_DEFAULT_MODEL + '</b>예요(가장 빠르고 저렴). 칸을 비우거나 구형 모델(gemini-2.5-flash 등)을 남겨 두면 저장할 때 자동으로 최신 모델로 바뀝니다.</p>' : '') +
         '<p class="desc" style="margin-top:8px">키는 이 브라우저(localStorage)에만 저장되고, 사진 분석 때 해당 AI 서비스로만 전송돼요. 백업 파일에는 키가 포함되지 않습니다.</p>';
     }
 
@@ -1437,7 +1477,7 @@ if (typeof globalThis !== 'undefined') { globalThis.InvCore = InvCore; }
           '<select id="setProvider">' +
             '<option value="none"' + (provider === 'none' ? ' selected' : '') + '>사용 안 함</option>' +
             '<option value="openai"' + (provider === 'openai' ? ' selected' : '') + '>OpenAI (gpt-4o-mini 등)</option>' +
-            '<option value="gemini"' + (provider === 'gemini' ? ' selected' : '') + '>Google Gemini</option>' +
+            '<option value="gemini"' + (provider === 'gemini' ? ' selected' : '') + '>Google Gemini (기본 ' + C.GEMINI_DEFAULT_MODEL + ')</option>' +
           '</select></label>' +
         aiFields +
         '<div class="btn-row"><button class="btn btn-primary" data-action="save-settings">설정 저장</button></div>' +
@@ -1803,7 +1843,7 @@ if (typeof globalThis !== 'undefined') { globalThis.InvCore = InvCore; }
         },
         body: JSON.stringify(body)
       }, 90000).then(function (res) {
-        if (!res.ok) throw new Error(errorText(res));
+        if (!res.ok) throw new Error(errorText(res, 'openai'));
         var data = res.data || {};
         var text = data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content;
         return parseAIItems(text);
@@ -1811,7 +1851,7 @@ if (typeof globalThis !== 'undefined') { globalThis.InvCore = InvCore; }
     }
 
     if (cfg.provider === 'gemini') {
-      var m = encodeURIComponent(cfg.model || 'gemini-2.5-flash');
+      var m = encodeURIComponent(C.cleanGeminiModel(cfg.model));
       var url = 'https://generativelanguage.googleapis.com/v1beta/models/' + m + ':generateContent?key=' + encodeURIComponent(cfg.key);
       var base64 = String(dataUrl).split(',')[1] || '';
       var gbody = {
@@ -1821,14 +1861,15 @@ if (typeof globalThis !== 'undefined') { globalThis.InvCore = InvCore; }
             { inline_data: { mime_type: 'image/jpeg', data: base64 } }
           ]
         }],
-        generationConfig: { temperature: 0.2, responseMimeType: 'application/json', maxOutputTokens: 1200 }
+        // Gemini 3.x는 temperature·top_p·top_k 같은 샘플링 파라미터를 받지 않는다.
+        generationConfig: { responseMimeType: 'application/json', maxOutputTokens: 1200 }
       };
       return apiFetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(gbody)
       }, 90000).then(function (res) {
-        if (!res.ok) throw new Error(errorText(res));
+        if (!res.ok) throw new Error(errorText(res, 'gemini'));
         var data = res.data || {};
         var cand = data.candidates && data.candidates[0];
         var parts = cand && cand.content && cand.content.parts;
@@ -1862,7 +1903,7 @@ if (typeof globalThis !== 'undefined') { globalThis.InvCore = InvCore; }
     });
   }
 
-  function errorText(res) {
+  function errorText(res, provider) {
     var d = res.data || {};
     var msg = '';
     if (d.error) msg = typeof d.error === 'string' ? d.error : (d.error.message || '');
@@ -1870,7 +1911,9 @@ if (typeof globalThis !== 'undefined') { globalThis.InvCore = InvCore; }
     if (!msg) msg = '요청이 거부되었어요.';
     var hint = '';
     if (res.status === 401 || res.status === 403) hint = ' API 키를 다시 확인해 주세요.';
-    if (res.status === 404) hint = ' 모델 이름을 확인해 주세요.';
+    if (res.status === 404) hint = provider === 'gemini'
+      ? ' 모델 이름을 확인해 주세요(설정에서 ' + C.GEMINI_DEFAULT_MODEL + ' 권장).'
+      : ' 모델 이름을 확인해 주세요.';
     if (res.status === 429) hint = ' 잠시 후 다시 시도하거나 사용량 한도를 확인해 주세요.';
     return 'AI 분석 실패 (HTTP ' + res.status + ')' + hint + ' — ' + String(msg).slice(0, 220);
   }
@@ -2246,14 +2289,14 @@ if (typeof globalThis !== 'undefined') { globalThis.InvCore = InvCore; }
       openaiKey: d.openaiKey || '',
       openaiModel: d.openaiModel || 'gpt-4o-mini',
       geminiKey: d.geminiKey || '',
-      geminiModel: d.geminiModel || 'gemini-2.5-flash'
+      geminiModel: C.cleanGeminiModel(d.geminiModel)
     };
     if (provider === 'openai') {
       next.openaiKey = String(keyVal || '').trim();
       next.openaiModel = String(modelVal || '').trim() || 'gpt-4o-mini';
     } else if (provider === 'gemini') {
       next.geminiKey = String(keyVal || '').trim();
-      next.geminiModel = String(modelVal || '').trim() || 'gemini-2.5-flash';
+      next.geminiModel = C.cleanGeminiModel(modelVal);
     }
     state.settings = C.sanitizeSettings(next);
     save(true);
@@ -2635,6 +2678,11 @@ if (typeof globalThis !== 'undefined') { globalThis.InvCore = InvCore; }
   /* 시작 */
   render();
   if (storageOK) { writeState(); }
+  if (modelUpgraded) {
+    setTimeout(function () {
+      toast('Gemini 모델을 최신 ' + C.GEMINI_DEFAULT_MODEL + '로 자동 업데이트했어요.');
+    }, 900);
+  }
   if (!storageOK) {
     setTimeout(function () {
       toast('지금은 자동 저장이 안 돼요. 설정에서 백업을 받아 두세요.');
